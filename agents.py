@@ -231,7 +231,7 @@ def initialize(config: AgentConfig) -> None:
         config.parse_model,
         output_type=TripIntent,
         system_prompt=INTENT_PARSE_PROMPT,
-        retries=4,
+        retries=10,
     )
 
     search_analysis_agent = _search_analysis
