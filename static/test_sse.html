@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSE Test</title>
+  <style>
+    body {
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 2rem;
+      margin: 0;
+    }
+    h1 { color: #6366f1; font-size: 1.2rem; margin-bottom: 1rem; }
+    .status { color: #94a3b8; font-size: 0.85rem; margin-bottom: 1rem; }
+    .status.connected { color: #34d399; }
+    .status.closed { color: #fb7185; }
+    #log {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 1rem;
+      font-size: 0.85rem;
+      line-height: 1.8;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+    .event-line { margin-bottom: 0.5rem; }
+    .event-type { color: #6366f1; font-weight: bold; }
+    .event-data { color: #94a3b8; }
+    .timestamp { color: #475569; font-size: 0.75rem; }
+  </style>
+</head>
+<body>
+  <h1>🛫 SSE Stream Test</h1>
+  <div id="status" class="status">Connecting...</div>
+  <div id="log"></div>
+
+  <script>
+    const log = document.getElementById('log');
+    const statusEl = document.getElementById('status');
+    let eventCount = 0;
+
+    const es = new EventSource('/api/booking/stream?user_text=BLR+to+JFK+next+Friday');
+
+    es.onopen = () => {
+      statusEl.textContent = '🟢 Connected — waiting for events...';
+      statusEl.className = 'status connected';
+    };
+
+    es.onmessage = (e) => {
+      eventCount++;
+      const data = JSON.parse(e.data);
+      const time = new Date().toLocaleTimeString();
+
+      const line = document.createElement('div');
+      line.className = 'event-line';
+      line.innerHTML = `<span class="timestamp">[${time}]</span> `
+        + `<span class="event-type">#${eventCount} ${data.type}</span> `
+        + `<span class="event-data">${JSON.stringify(data, null, 2)}</span>`;
+      log.appendChild(line);
+      log.scrollTop = log.scrollHeight;
+
+      statusEl.textContent = `🟢 Connected — ${eventCount} events received`;
+
+      if (data.type === 'done') {
+        es.close();
+        statusEl.textContent = `✅ Stream complete — ${eventCount} events received`;
+        statusEl.className = 'status closed';
+      }
+    };
+
+    es.onerror = () => {
+      es.close();
+      statusEl.textContent = `🔴 Connection closed — ${eventCount} events received`;
+      statusEl.className = 'status closed';
+    };
+  </script>
+</body>
+</html>
