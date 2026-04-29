@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 from dataclasses import dataclass, field
 from typing import Literal
@@ -148,3 +149,8 @@ class BookingState:
     # Set by the caller before resuming any pause node; cleared by the node itself
     pending_input: str | None = None
     last_error: str | None = None
+
+    # SSE bridge — set by api.py, used by graph nodes to emit events and wait
+    # for user input. None when running in CLI mode (nodes fall back to sync).
+    event_queue: asyncio.Queue | None = None
+    input_ready: asyncio.Event | None = None

@@ -22,49 +22,64 @@ from stateful_agent import (
 app = FastAPI(title='Flight Booking API')
 
 
-# ── Milestone 1: Bare SSE test endpoint ───────────────────────────────────────
+# ── SSE helpers ────────────────────────────────────────────────────────────────
 
 def sse_json(data: dict) -> str:
     """Format a dict as an SSE data line."""
     return f"data: {json.dumps(data)}\n\n"
 
 
+# In-memory session store: session_id → BookingState
+sse_sessions: dict[str, BookingState] = {}
+
+
 @app.get('/api/booking/stream')
-async def booking_stream_test(user_text: str = ""):
-    """Temporary SSE test endpoint — streams hardcoded events to prove the pipe works."""
+async def booking_stream(user_text: str = ""):
+    """Stream the booking graph as JSON events over SSE."""
+    session_id = str(uuid.uuid4())
+    state = BookingState(
+        event_queue=asyncio.Queue(),
+        input_ready=asyncio.Event(),
+    )
+    sse_sessions[session_id] = state
+
     async def event_generator():
-        yield sse_json({'type': 'session', 'session_id': 'test-123'})
-        await asyncio.sleep(1)
-        yield sse_json({'type': 'loading', 'message': 'Analyzing your request...'})
-        await asyncio.sleep(1)
-        yield sse_json({
-            'type': 'asking',
-            'node': 'NeedClarification',
-            'prompt': f'You said: "{user_text}". Where do you want to fly?',
-        })
-        await asyncio.sleep(2)
-        yield sse_json({
-            'type': 'confirm_params',
-            'params': {
-                'origin': 'SFO',
-                'destination': 'ANC',
-                'date': '2025-01-10',
-                'class': 'economy',
-            },
-        })
-        await asyncio.sleep(1)
-        yield sse_json({
-            'type': 'confirm_flight',
-            'flight': {
-                'number': 'SFO-AK123',
-                'price': 350,
-                'origin': 'SFO',
-                'destination': 'ANC',
-                'date': '2025-01-10',
-            },
-        })
-        await asyncio.sleep(1)
-        yield sse_json({'type': 'done', 'result': 'Purchased SFO-AK123 — seat 14A'})
+        # 1. Send session_id so browser knows where to POST responses
+        yield sse_json({'type': 'session', 'session_id': session_id})
+
+        # 2. Run the graph in a background task
+        from stateful_agent import ParseIntent
+        graph_task = asyncio.create_task(
+            booking_graph.run(ParseIntent(user_text), state=state)
+        )
+
+        # 3. Drain the event queue and yield SSE events until done
+        try:
+            while not graph_task.done():
+                try:
+                    event = await asyncio.wait_for(
+                        state.event_queue.get(), timeout=15.0
+                    )
+                    yield sse_json(event)
+                    if event.get('type') == 'done':
+                        break
+                except asyncio.TimeoutError:
+                    # Keep connection alive
+                    yield ": heartbeat\n\n"
+
+            # If graph finished but we haven't sent 'done', check for errors
+            if graph_task.done():
+                exc = graph_task.exception()
+                if exc:
+                    yield sse_json({'type': 'error', 'message': str(exc)})
+        except asyncio.CancelledError:
+            yield sse_json({'type': 'error', 'message': 'Connection cancelled'})
+        except Exception as e:
+            yield sse_json({'type': 'error', 'message': str(e)})
+        finally:
+            sse_sessions.pop(session_id, None)
+            if not graph_task.done():
+                graph_task.cancel()
 
     return StreamingResponse(
         event_generator(),
@@ -74,6 +89,22 @@ async def booking_stream_test(user_text: str = ""):
             'X-Accel-Buffering': 'no',
         },
     )
+
+
+class RespondSSERequest(PydanticBaseModel):
+    answer: str
+
+
+@app.post('/api/booking/{session_id}/respond')
+async def sse_respond(session_id: str, req: RespondSSERequest):
+    """Browser sends user input back here; wakes the waiting graph node."""
+    state = sse_sessions.get(session_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail='Session not found.')
+    state.pending_input = req.answer
+    state.input_ready.set()
+    return {'ok': True}
+
 
 # In-memory session store: session_id → {state, waiting_for}
 sessions: dict[str, dict] = {}

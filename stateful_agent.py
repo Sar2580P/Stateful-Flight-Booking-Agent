@@ -41,6 +41,29 @@ from states import (
 )
 
 
+# ── SSE bridge helpers ─────────────────────────────────────────────────────────
+
+async def _emit_event(state: BookingState, event: dict) -> None:
+    """Push an event to the SSE stream (no-op in CLI mode)."""
+    if state.event_queue is not None:
+        await state.event_queue.put(event)
+
+
+async def _emit_and_wait(state: BookingState, event: dict) -> str:
+    """Push an event to the SSE stream and wait for the user's response.
+
+    In CLI mode (event_queue is None), falls back to reading pending_input
+    which was set by the CLI caller before resuming the graph.
+    """
+    if state.event_queue is not None:
+        await state.event_queue.put(event)
+        state.input_ready.clear()
+        await state.input_ready.wait()
+    answer = state.pending_input or ''
+    state.pending_input = None
+    return answer
+
+
 # ── Intent nodes ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -55,6 +78,7 @@ class ParseIntent(BaseNode[BookingState]):
     user_text: str
 
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'ConfirmSearchParams | NeedClarification':
+        await _emit_event(ctx.state, {'type': 'loading', 'message': 'Analyzing your request...'})
         analysis = await intent_analysis_agent.run(
             self.user_text,
             message_history=ctx.state.intent_messages or None,
@@ -90,8 +114,11 @@ class NeedClarification(BaseNode[BookingState]):
     question: str
 
     async def run(self, ctx: GraphRunContext[BookingState]) -> ParseIntent:
-        answer = ctx.state.pending_input or ''
-        ctx.state.pending_input = None
+        answer = await _emit_and_wait(ctx.state, {
+            'type': 'asking',
+            'node': 'NeedClarification',
+            'prompt': self.question,
+        })
         return ParseIntent(answer)
 
 
@@ -106,11 +133,22 @@ class ConfirmSearchParams(BaseNode[BookingState]):
       keeping intent_messages so the analysis agent understands the context.
     """
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'SearchFlight | ParseIntent':
-        answer = (ctx.state.pending_input or '').strip().lower()
-        ctx.state.pending_input = None
+        assert ctx.state.trip_intent is not None
+        i = ctx.state.trip_intent
+        answer = await _emit_and_wait(ctx.state, {
+            'type': 'confirm_params',
+            'params': {
+                'origin': i.origin,
+                'destination': i.destination,
+                'date': i.departure_date,
+                'class': i.class_preference,
+                'budget_max': i.budget_max,
+                'seat_hint': i.seat_preference_hint,
+            },
+        })
+        answer = answer.strip().lower()
 
         if answer in ('yes', 'y', ''):
-            assert ctx.state.trip_intent is not None
             import datetime
             i = ctx.state.trip_intent
             ctx.state.deps = Deps(
@@ -173,6 +211,7 @@ class SearchFlight(BaseNode[BookingState]):
         return prompt
 
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'ConfirmFlight | End[str]':
+        await _emit_event(ctx.state, {'type': 'loading', 'message': 'Searching for flights...'})
         assert ctx.state.deps is not None
         deps = ctx.state.deps
 
@@ -229,8 +268,17 @@ class ConfirmFlight(BaseNode[BookingState]):
     """
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'SearchFlight | SelectSeat':
         assert ctx.state.selected_flight is not None
-        answer = ctx.state.pending_input or ''
-        ctx.state.pending_input = None
+        f = ctx.state.selected_flight
+        answer = await _emit_and_wait(ctx.state, {
+            'type': 'confirm_flight',
+            'flight': {
+                'number': f.flight_number,
+                'price': f.price,
+                'origin': f.origin,
+                'destination': f.destination,
+                'date': f.departure_date,
+            },
+        })
         if answer == 'buy':
             ctx.state.searching_again = False
             return SelectSeat()
@@ -248,8 +296,12 @@ class SelectSeat(BaseNode[BookingState]):
     user doesn't need to repeat it.
     """
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'EvaluateSeat':
-        answer = ctx.state.pending_input or ''
-        ctx.state.pending_input = None
+        answer = await _emit_and_wait(ctx.state, {
+            'type': 'asking',
+            'node': 'SelectSeat',
+            'prompt': 'What seat would you like? (e.g., 14A)',
+            'error': ctx.state.last_error,
+        })
         return EvaluateSeat(answer)
 
 
@@ -266,6 +318,7 @@ class EvaluateSeat(BaseNode[BookingState]):
     user_input: str
 
     async def run(self, ctx: GraphRunContext[BookingState]) -> 'PurchaseTicket | SelectSeat':
+        await _emit_event(ctx.state, {'type': 'loading', 'message': 'Evaluating seat preference...'})
         # Surface the seat hint from intent so the analysis agent has full context.
         context = self.user_input
         hint = ctx.state.trip_intent and ctx.state.trip_intent.seat_preference_hint
@@ -307,10 +360,11 @@ class PurchaseTicket(BaseNode[BookingState, None, str]):
     async def run(self, ctx: GraphRunContext[BookingState]) -> End[str]:
         assert ctx.state.selected_flight is not None
         flight = ctx.state.selected_flight
+        await _emit_event(ctx.state, {'type': 'loading', 'message': 'Processing your booking...'})
         print(f'Purchasing {flight!r} seat={self.seat!r}')
-        return End(
-            f'Purchased {flight.flight_number} — seat {self.seat.row}{self.seat.seat}'
-        )
+        result = f'Purchased {flight.flight_number} — seat {self.seat.row}{self.seat.seat}'
+        await _emit_event(ctx.state, {'type': 'done', 'result': result})
+        return End(result)
 
 
 # ── Graph ──────────────────────────────────────────────────────────────────────
