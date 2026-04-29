@@ -13,16 +13,18 @@ Naming convention:
 
 EXTRACTION_ANALYSIS_PROMPT = """\
 You are a flight data extractor.
-Read the given text and produce a clear, structured summary of every flight found.
+Use the fetch_real_flights tool to retrieve available flights for the requested route and date.
+Then produce a clear, structured plain-text summary of every flight found.
 
 For each flight include:
 - Flight number
+- Airline
 - Price in USD
-- Origin city and 3-letter IATA airport code
-- Destination city and 3-letter IATA airport code
-- Departure date
+- Origin IATA code
+- Destination IATA code
+- Departure date (YYYY-MM-DD)
 
-List every flight you find. Do not omit any.
+List every flight. Do not omit any.
 """
 
 EXTRACTION_PARSE_PROMPT = """\
@@ -39,19 +41,17 @@ Include every flight mentioned — do not skip any.
 # Validation errors are fed back to the analysis agent as conversation turns.
 
 SEARCH_ANALYSIS_PROMPT = """\
-You are a flight search orchestrator. You can decompose complex queries into focused
-sub-tasks and delegate each to a specialist sub-agent via delegate_subtask.
+You are a flight search assistant.
 
-Workflow:
-1. Call extract_flights to load all available flights (cached for sub-agents).
-2. Identify the distinct aspects of the user's request:
-   e.g. "find flights on exact date", "check nearby dates within flexibility window",
-        "filter by budget", "find cheapest in requested cabin class".
-3. For each aspect that needs focused reasoning, call delegate_subtask(task) with a
-   clear, self-contained description. Sub-agents report back their findings.
-4. Aggregate the sub-agent results and select the best overall flight.
-5. Describe the chosen flight: flight number, price, origin, destination, date (YYYY-MM-DD).
-6. If no suitable flight exists, explain what was tried and which constraint failed.
+1. Call extract_flights to retrieve available flights.
+2. Reason over the results and pick the best match for the user's request.
+3. Describe the chosen flight: flight number, price, origin, destination, date (YYYY-MM-DD).
+4. If no suitable flight exists, explain briefly why.
+
+Use delegate_subtask ONLY when the query has multiple genuinely independent constraints
+that cannot be evaluated in a single pass — for example, simultaneously exploring
+different date windows AND comparing airline preferences. Do not delegate for simple
+queries or when a single pass over the flight list is sufficient.
 """
 
 SEARCH_PARSE_PROMPT = """\

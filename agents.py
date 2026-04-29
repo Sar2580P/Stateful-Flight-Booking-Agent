@@ -87,6 +87,57 @@ def initialize(config: AgentConfig) -> None:
         system_prompt=EXTRACTION_ANALYSIS_PROMPT,
         retries=4,
     )
+
+    @_extraction_analysis.tool
+    async def fetch_real_flights(ctx: RunContext[Deps]) -> str:
+        """Fetch live flight offers from SerpAPI Google Flights for the requested route.
+        Falls back to web_page_text if SERPAPI_KEY is not set."""
+        import asyncio, json, os
+        import requests as _requests
+
+        api_key = os.getenv('SERPAPI_KEY')
+        if not api_key:
+            return ctx.deps.web_page_text or 'No flight data available.'
+
+        def _call() -> str:
+            resp = _requests.get(
+                'https://serpapi.com/search.json',
+                params={
+                    'engine':       'google_flights',
+                    'departure_id': ctx.deps.req_origin,
+                    'arrival_id':   ctx.deps.req_destination,
+                    'outbound_date': ctx.deps.req_date.isoformat(),
+                    'currency':     'USD',
+                    'hl':           'en',
+                    'type':         '2',  # one-way
+                    'api_key':      api_key,
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            offers = data.get('best_flights', []) + data.get('other_flights', [])
+            slim = [
+                {
+                    'price': offer.get('price'),
+                    'flights': [
+                        {
+                            'airline':       leg.get('airline'),
+                            'flight_number': leg.get('flight_number'),
+                            'departure':     leg.get('departure_airport', {}).get('time'),
+                            'arrival':       leg.get('arrival_airport', {}).get('time'),
+                            'origin':        leg.get('departure_airport', {}).get('id'),
+                            'destination':   leg.get('arrival_airport', {}).get('id'),
+                        }
+                        for leg in offer.get('flights', [])
+                    ],
+                }
+                for offer in offers
+            ]
+            return json.dumps(slim, indent=2) if slim else 'No flights found for this route and date.'
+
+        return await asyncio.to_thread(_call)
+
     _extraction_parse = Agent(
         config.parse_model,
         output_type=list[FlightDetails],
@@ -114,7 +165,12 @@ def initialize(config: AgentConfig) -> None:
         Results are cached so sub-agents skip re-extraction."""
         if ctx.deps.flight_cache:
             return ctx.deps.flight_cache  # serve from cache for sub-agent calls
-        analysis = await _extraction_analysis.run(ctx.deps.web_page_text, usage=ctx.usage)
+        analysis = await _extraction_analysis.run(
+            f'Fetch and summarize all available flights from {ctx.deps.req_origin} '
+            f'to {ctx.deps.req_destination} on {ctx.deps.req_date}.',
+            deps=ctx.deps,
+            usage=ctx.usage,
+        )
         logfire.info('extraction analysis done, parsing to FlightDetails')
         parsed = await _extraction_parse.run(analysis.output, usage=ctx.usage)
         logfire.info('found {n} flights', n=len(parsed.output))

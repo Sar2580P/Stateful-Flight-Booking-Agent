@@ -58,4 +58,4 @@ FLIGHTS_WEB_PAGE = """
 - Date: May 17, 2026
 """
 
-USAGE_LIMITS = UsageLimits(request_limit=15)
+USAGE_LIMITS = UsageLimits(request_limit=40)
