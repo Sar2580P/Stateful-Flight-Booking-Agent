@@ -33,6 +33,9 @@ function handleEvent(event) {
     case 'session':
       sessionId = event.session_id;
       break;
+    case 'heartbeat':
+      // Keep-alive signal, ignore silently
+      break;
     case 'loading':
       removeLoadingCards();
       appendCard(renderLoading(event.message || 'Processing...'));

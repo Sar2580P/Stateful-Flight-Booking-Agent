@@ -94,6 +94,12 @@ class ParseIntent(BaseNode[BookingState]):
         )
         intent = parsed.output
 
+        # Merge with previous intent: new values override, None values fall back to previous
+        if ctx.state.trip_intent is not None:
+            updates = {k: v for k, v in ctx.state.trip_intent.model_dump().items()
+                      if getattr(intent, k) is None}
+            intent = intent.model_copy(update=updates)
+
         missing = intent.missing_required_fields()
         if missing:
             return NeedClarification(
@@ -241,6 +247,7 @@ class SearchFlight(BaseNode[BookingState]):
 
             if isinstance(parsed_output, NoFlightFound):
                 reason = parsed_output.reason or 'No suitable flight was found for your request.'
+                await _emit_event(ctx.state, {'type': 'done', 'result': reason})
                 return End(reason)
             assert isinstance(parsed_output, FlightDetails), 'Invalid scenario, must be instance of FlightDetails datamodel'
 
@@ -257,7 +264,9 @@ class SearchFlight(BaseNode[BookingState]):
                 f"Please find a different flight."
             )
 
-        return End('Could not find a matching flight after several attempts. Try adjusting your dates, route, or budget.')
+        msg = 'Could not find a matching flight after several attempts. Try adjusting your dates, route, or budget.'
+        await _emit_event(ctx.state, {'type': 'done', 'result': msg})
+        return End(msg)
 
 
 @dataclass
@@ -428,3 +437,12 @@ async def main():
                     print(state.last_error)
                 answer = Prompt.ask('What seat would you like?')
                 state.pending_input = answer
+
+
+if __name__=="__main__":
+    booking_graph.mermaid_save(
+        'mermaid_diag.jpeg',
+        start_node=ParseIntent,
+        background_color="white", 
+        theme="forest"
+    )

@@ -55,20 +55,32 @@ async def booking_stream(user_text: str = ""):
 
         # 3. Drain the event queue and yield SSE events until done
         try:
-            while not graph_task.done():
+            done_received = False
+            while not done_received:
                 try:
                     event = await asyncio.wait_for(
-                        state.event_queue.get(), timeout=15.0
+                        state.event_queue.get(), timeout=5.0
                     )
                     yield sse_json(event)
                     if event.get('type') == 'done':
+                        done_received = True
                         break
                 except asyncio.TimeoutError:
-                    # Keep connection alive
-                    yield ": heartbeat\n\n"
+                    # Send heartbeat event to keep connection alive
+                    yield sse_json({'type': 'heartbeat'})
 
-            # If graph finished but we haven't sent 'done', check for errors
-            if graph_task.done():
+            # After graph finishes, drain any remaining queued events (including 'done')
+            while True:
+                try:
+                    event = state.event_queue.get_nowait()
+                    yield sse_json(event)
+                    if event.get('type') == 'done':
+                        break
+                except asyncio.QueueEmpty:
+                    break
+
+            # If no errors occurred, graph completed successfully
+            if graph_task.done() and not done_received:
                 exc = graph_task.exception()
                 if exc:
                     yield sse_json({'type': 'error', 'message': str(exc)})

@@ -89,52 +89,63 @@ def initialize(config: AgentConfig) -> None:
     )
 
     @_extraction_analysis.tool
-    async def fetch_real_flights(ctx: RunContext[Deps]) -> str:
+    async def fetch_real_flights(ctx: RunContext[Deps], **kwargs) -> str:
         """Fetch live flight offers from SerpAPI Google Flights for the requested route.
-        Falls back to web_page_text if SERPAPI_KEY is not set."""
+        Falls back to dummy data if SERPAPI_KEY is not set or if the request times out."""
         import asyncio, json, os
         import requests as _requests
 
         api_key = os.getenv('SERPAPI_KEY')
         if not api_key:
+            logfire.info('SERPAPI_KEY not set, using dummy data')
             return ctx.deps.web_page_text or 'No flight data available.'
 
+        logfire.info('fetch_real_flights called for {o} → {d} on {date}',
+                     o=ctx.deps.req_origin, d=ctx.deps.req_destination, date=ctx.deps.req_date)
+
         def _call() -> str:
-            resp = _requests.get(
-                'https://serpapi.com/search.json',
-                params={
-                    'engine':       'google_flights',
-                    'departure_id': ctx.deps.req_origin,
-                    'arrival_id':   ctx.deps.req_destination,
-                    'outbound_date': ctx.deps.req_date.isoformat(),
-                    'currency':     'USD',
-                    'hl':           'en',
-                    'type':         '2',  # one-way
-                    'api_key':      api_key,
-                },
-                timeout=30,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            offers = data.get('best_flights', []) + data.get('other_flights', [])
-            slim = [
-                {
-                    'price': offer.get('price'),
-                    'flights': [
-                        {
-                            'airline':       leg.get('airline'),
-                            'flight_number': leg.get('flight_number'),
-                            'departure':     leg.get('departure_airport', {}).get('time'),
-                            'arrival':       leg.get('arrival_airport', {}).get('time'),
-                            'origin':        leg.get('departure_airport', {}).get('id'),
-                            'destination':   leg.get('arrival_airport', {}).get('id'),
-                        }
-                        for leg in offer.get('flights', [])
-                    ],
-                }
-                for offer in offers
-            ]
-            return json.dumps(slim, indent=2) if slim else 'No flights found for this route and date.'
+            try:
+                resp = _requests.get(
+                    'https://serpapi.com/search.json',
+                    params={
+                        'engine':       'google_flights',
+                        'departure_id': ctx.deps.req_origin,
+                        'arrival_id':   ctx.deps.req_destination,
+                        'outbound_date': ctx.deps.req_date.isoformat(),
+                        'currency':     'USD',
+                        'hl':           'en',
+                        'type':         '2',  # one-way
+                        'api_key':      api_key,
+                    },
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                max_flights=3
+                offers = data.get('best_flights', [])[:max_flights]
+                if len(offers)< max_flights:
+                    offers.extend(data.get('other_flights', [])[:max_flights-len(offers)])
+                slim = [
+                    {
+                        'price': offer.get('price'),
+                        'flights': [
+                            {
+                                'airline':       leg.get('airline'),
+                                'flight_number': leg.get('flight_number'),
+                                'departure':     leg.get('departure_airport', {}).get('time'),
+                                'arrival':       leg.get('arrival_airport', {}).get('time'),
+                                'origin':        leg.get('departure_airport', {}).get('id'),
+                                'destination':   leg.get('arrival_airport', {}).get('id'),
+                            }
+                            for leg in offer.get('flights', [])
+                        ],
+                    }
+                    for offer in offers
+                ]
+                return json.dumps(slim, indent=2) if slim else 'No flights found for this route and date.'
+            except Exception as e:
+                logfire.warning('SerpAPI failed: {error}', error=str(e))
+                return ctx.deps.web_page_text or 'No flight data available.'
 
         return await asyncio.to_thread(_call)
 
